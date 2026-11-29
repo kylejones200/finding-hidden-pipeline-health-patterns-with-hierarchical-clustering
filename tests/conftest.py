@@ -1,13 +1,35 @@
-"""Pytest path setup for article companion code."""
+"""Shared fixtures: a small seeded simulation (offline, fast)."""
 
 from __future__ import annotations
 
-import sys
-from pathlib import Path
+from dataclasses import replace
 
-ROOT = Path(__file__).resolve().parents[1]
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
-_src = ROOT / "src"
-if _src.is_dir() and str(_src) not in sys.path:
-    sys.path.insert(0, str(_src))
+import pandas as pd
+import pytest
+
+from pipeline_clustering.config import SimulationConfig
+from pipeline_clustering.features import build_segment_features
+from pipeline_clustering.simulate import simulate_bronze_tables
+
+
+@pytest.fixture(scope="session")
+def small_config() -> SimulationConfig:
+    return replace(SimulationConfig(), n_segments=400)
+
+
+@pytest.fixture(scope="session")
+def small_tables(small_config):
+    return simulate_bronze_tables(small_config)
+
+
+@pytest.fixture(scope="session")
+def small_features(small_config, small_tables) -> pd.DataFrame:
+    return build_segment_features(small_tables, pd.Timestamp(small_config.as_of_date), 365)
+
+
+@pytest.fixture(scope="session")
+def article_features() -> pd.DataFrame:
+    """Features at the article's size (2,000 segments, 500 km)."""
+    config = SimulationConfig()
+    tables = simulate_bronze_tables(config)
+    return build_segment_features(tables, pd.Timestamp(config.as_of_date), 365)

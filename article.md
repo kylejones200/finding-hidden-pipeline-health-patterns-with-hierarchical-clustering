@@ -1,25 +1,17 @@
----
-author: "Kyle Jones"
-date_published: "October 28, 2025"
-date_exported_from_medium: "November 10, 2025"
-canonical_link: "https://medium.com/@kyle-t-jones/finding-hidden-pipeline-health-patterns-with-hierarchical-clustering-e9d3d08e2931"
----
+# Finding Hidden Pipeline Health Patterns with Hierarchical Clustering
 
-# Finding Hidden Pipeline Health Patterns with Hierarchical Clustering A pipeline integrity engineer reviews inline inspection (ILI) data for
-500 km of pipeline divided into 2,000 segments. The average wall...
+A pipeline integrity engineer reviews inline inspection (ILI) data for 500 km of pipeline, divided into 2,000 segments. The average wall loss is 12%. Management asks: “Is this acceptable?”
 
-### Finding Hidden Pipeline Health Patterns with Hierarchical Clustering 
+The answer? It depends. What are the average hides? Are 90% of segments pristine, with 10% severely corroded? Or is every segment uniformly degraded? Are coastal segments behaving differently from desert segments? Traditional dashboards show summary statistics — mean wall loss, maximum pit depth, total anomalies — but these metrics obscure natural groups that share similar degradation signatures.
 
-A pipeline integrity engineer reviews inline inspection (ILI) data for 500 km of pipeline divided into 2,000 segments. The average wall loss is 12%. Management asks: "Is this acceptable?"
+An operator might flag segments exceeding a single threshold (e.g., wall loss > 20%), but this binary classification misses nuance. A segment with 18% wall loss, poor coating, and high soil resistivity is riskier than a 22% wall loss segment with excellent CP and recent remediation. Thresholds can’t capture these multivariate patterns.
 
-The answer? It depends. What are the average hides? Are 90% of segments pristine with 10% severely corroded? Or is every segment uniformly degraded? Are coastal segments behaving differently from desert segments? Traditional dashboards show summary statistics --- mean wall loss, maximum pit depth, total anomalies --- but these metrics obscure natural groups that share similar degradation signatures.
+![](https://cdn-images-1.medium.com/max/800/1*DxKfJlP2MthC30pRVS9qLw.gif)
 
-An operator might flag segments exceeding a single threshold (e.g., wall loss \> 20%), but this binary classification misses nuance. A segment with 18% wall loss, poor coating, and high soil resistivity is riskier than a 22% wall loss segment with excellent CP and recent remediation. Thresholds can't capture these multivariate patterns.
+Hierarchical clustering solves this. By grouping segments based on multiple features — wall loss, cathodic protection (CP) potential, soil resistivity, coating condition, and historical inspection trends — you uncover natural health regimes that inform targeted integrity management. This article demonstrates a working implementation using Apache Spark, SciPy, and Databricks.
 
+# Binary Thresholds vs. Complex Degradation Signatures
 
-Hierarchical clustering solves this. By grouping segments based on multiple features --- wall loss, cathodic protection (CP) potential, soil resistivity, coating condition, and historical inspection trends --- you uncover natural health regimes that inform targeted integrity management. This article demonstrates a working implementation using Apache Spark, SciPy, and Databricks.
-
-### Binary Thresholds vs. Complex Degradation Signatures
 Let explore this through two scenarios.
 
 Scenario 1: Two segments both have 15% average wall loss:
@@ -44,8 +36,9 @@ Hierarchical clustering identifies groups of segments with similar multivariate 
 - Resource optimization: Focus CP upgrades on clusters where coating degradation dominates.
 - Regulatory compliance: Demonstrate risk-based decision-making with transparent groupings.
 
-### Aggregating ILI Anomalies Per Segment
-``` 
+# Aggregating ILI Anomalies Per Segment
+
+```sql
 CREATE OR REPLACE TABLE silver.segment_ili_features AS
 SELECT
   segment_id,
@@ -58,8 +51,9 @@ WHERE inspection_date = (SELECT MAX(inspection_date) FROM bronze.ili_anomalies)
 GROUP BY segment_id;
 ```
 
-### Joining CP Survey Data
-``` 
+# Joining CP Survey Data
+
+```sql
 CREATE OR REPLACE TABLE silver.segment_cp_features AS
 SELECT
   segment_id,
@@ -71,8 +65,9 @@ WHERE survey_date >= DATE_SUB(CURRENT_DATE(), 365)  -- Last year
 GROUP BY segment_id;
 ```
 
-### Unified Feature Table
-``` 
+# Unified Feature Table
+
+```sql
 CREATE OR REPLACE TABLE silver.segment_features AS
 SELECT
   s.segment_id,
@@ -95,8 +90,9 @@ LEFT JOIN silver.segment_soil_features soil ON s.segment_id = soil.segment_id
 WHERE ili.avg_wall_loss_pct IS NOT NULL;  -- Only segments with ILI data
 ```
 
-### Hierarchical Clustering with SciPy
-Hierarchical Clustering is an unsupervised learning method that looks to see how similar groups are. Unlike K-means, you don't need to know the number of clusters upfront. This approaches reveals nested groupings (in our case "High Risk" splits into "Coating Failure" vs. "CP Deficiency").
+# Hierarchical Clustering with SciPy
+
+Hierarchical Clustering is an unsupervised learning method that looks to see how similar groups are. Unlike K-means, you don’t need to know the number of clusters upfront. This approaches reveals nested groupings (in our case “High Risk” splits into “Coating Failure” vs. “CP Deficiency”).
 
 The Dendrogram is a visual repersentaitons of how segments merge into different clusters.
 
@@ -109,31 +105,31 @@ from sklearn.preprocessing import StandardScaler
 import matplotlib.pyplot as plt
 
 # Load segment features from Delta table
-df = spark.table('silver.segment_features').toPandas()
+df = spark.table("silver.segment_features").toPandas()
 # Select numeric features for clustering
 features = [
-    'avg_wall_loss_pct',
-    'max_wall_loss_pct',
-    'anomaly_count',
-    'critical_anomaly_count',
-    'avg_cp_potential_mv',
-    'cp_std_mv',
-    'avg_soil_resistivity_ohm_cm',
-    'years_since_last_ili',
-    'operating_pressure_mpa'
+    "avg_wall_loss_pct",
+    "max_wall_loss_pct",
+    "anomaly_count",
+    "critical_anomaly_count",
+    "avg_cp_potential_mv",
+    "cp_std_mv",
+    "avg_soil_resistivity_ohm_cm",
+    "years_since_last_ili",
+    "operating_pressure_mpa",
 ]
 X = df[features].fillna(df[features].median())
 # Normalize features
 scaler = StandardScaler()
 X_scaled = scaler.fit_transform(X)
 # Compute linkage (Ward minimizes within-cluster variance)
-Z = linkage(X_scaled, method='ward')
+Z = linkage(X_scaled, method="ward")
 # Cut dendrogram at height that yields ~5 clusters
-cluster_labels = fcluster(Z, t=5, criterion='maxclust')
-df['cluster_id'] = cluster_labels
+cluster_labels = fcluster(Z, t=5, criterion="maxclust")
+df["cluster_id"] = cluster_labels
 # Save to Delta
-result_df = spark.createDataFrame(df[['segment_id', 'cluster_id']])
-result_df.write.mode('overwrite').saveAsTable('gold.segment_clusters')
+result_df = spark.createDataFrame(df[["segment_id", "cluster_id"]])
+result_df.write.mode("overwrite").saveAsTable("gold.segment_clusters")
 ```
 
 Key choices:
@@ -142,24 +138,26 @@ Key choices:
 - StandardScaler: Prevents features with large scales (e.g., soil resistivity in Ω·cm) from dominating.
 - Median imputation: Handles missing values conservatively.
 
-### Visualizing the Dendrogram
-``` 
-plt.rcParams['font.family'] = 'serif'
+# Visualizing the Dendrogram
+
+```python
+plt.rcParams["font.family"] = "serif"
 fig, ax = plt.subplots(figsize=(12, 6))
 
 dendrogram(Z, ax=ax, no_labels=True, color_threshold=Z[-5, 2])
-ax.set_xlabel('Segment Index (sorted by similarity)', fontsize=11)
-ax.set_ylabel('Linkage Distance', fontsize=11)
-ax.set_title('Pipeline Segment Hierarchical Clustering Dendrogram', fontsize=12, pad=15)
-ax.spines['top'].set_visible(False)
-ax.spines['right'].set_visible(False)
-ax.spines['left'].set_position(('outward', 5))
-ax.spines['bottom'].set_position(('outward', 5))
+ax.set_xlabel("Segment Index (sorted by similarity)", fontsize=11)
+ax.set_ylabel("Linkage Distance", fontsize=11)
+ax.set_title("Pipeline Segment Hierarchical Clustering Dendrogram", fontsize=12, pad=15)
+ax.spines["top"].set_visible(False)
+ax.spines["right"].set_visible(False)
+ax.spines["left"].set_position(("outward", 5))
+ax.spines["bottom"].set_position(("outward", 5))
 plt.tight_layout()
-plt.savefig('pipeline_dendrogram.png', dpi=300, bbox_inches='tight')
+plt.savefig("pipeline_dendrogram.png", dpi=300, bbox_inches="tight")
 plt.show()
 ```
 
+![](https://cdn-images-1.medium.com/max/800/1*Ra1R00knuJk78BZpztb0Yg.png)
 
 What does this mean? Here is how to read the dendogram.
 
@@ -167,36 +165,39 @@ What does this mean? Here is how to read the dendogram.
 - Vertical lines: Show which segments/clusters merge.
 - Color threshold: Cuts at a specific height to define final clusters (shown in different colors).
 
-### Cluster Profiling: What Do the Groups Mean?
-Let's interpret what the different groups mean.
+# Cluster Profiling: What Do the Groups Mean?
 
-Cluster 1: "Healthy --- Low Risk"
+Let’s interpret what the different groups mean.
+
+Cluster 1: “Healthy — Low Risk”
 
 - Low wall loss (5.2%), excellent CP (-1,050 mV), low soil resistivity.
 - Action: Standard 5-year inspection cycle.
 
-Cluster 2: "Moderate --- Coating Degradation"
+Cluster 2: “Moderate — Coating Degradation”
 
 - Moderate wall loss (18.3%), adequate CP (-980 mV), moderate soil resistivity.
 - Action: Coating repair program, 3-year inspection cycle.
 
-Cluster 3: "High Risk --- CP Deficiency"
+Cluster 3: “High Risk — CP Deficiency”
 
 - High wall loss (22.7%), poor CP (-810 mV), high soil resistivity.
 - Action: Immediate CP rectifier upgrades, annual inspections.
 
-Cluster 4: "Stable --- Well Protected"
+Cluster 4: “Stable — Well Protected”
 
 - Moderate wall loss (14.5%), excellent CP (-1,100 mV), low soil resistivity.
 - Action: Continue current CP program, 4-year inspection cycle.
 
-Cluster 5: "Critical --- Multi-Factor"
+Cluster 5: “Critical — Multi-Factor”
 
 - Very high wall loss (28.4%), very poor CP (-750 mV), very high soil resistivity.
 - Action: Emergency digs, CP overhaul, consider replacement.
 
+![](https://cdn-images-1.medium.com/max/800/1*i4ZIz6KyrXqvK0Pj939eig.png)
 
-### Cool. But can I see this on a map? Yes!
+# Cool. But can I see this on a map? Yes!
+
 ```python
 import matplotlib.pyplot as plt
 import numpy as np
@@ -204,37 +205,44 @@ import numpy as np
 # Assuming df has 'start_chainage_km' for spatial location
 fig, ax = plt.subplots(figsize=(12, 4))
 # Color map for clusters
-colors = ['#2ecc71', '#f39c12', '#e67e22', '#3498db', '#e74c3c']
-cluster_names = ['Healthy', 'Moderate', 'High Risk', 'Stable', 'Critical']
+colors = ["#2ecc71", "#f39c12", "#e67e22", "#3498db", "#e74c3c"]
+cluster_names = ["Healthy", "Moderate", "High Risk", "Stable", "Critical"]
 for i, cluster_id in enumerate(range(1, 6)):
-    cluster_data = df[df['cluster_id'] == cluster_id]
-    ax.scatter(cluster_data['start_chainage_km'], 
-               cluster_data['max_wall_loss_pct'],
-               c=colors[i], label=f'C{cluster_id}: {cluster_names[i]}',
-               s=30, alpha=0.7, edgecolors='black', linewidth=0.3)
-ax.set_xlabel('Chainage (km)', fontsize=11)
-ax.set_ylabel('Max Wall Loss (%)', fontsize=11)
-ax.set_title('Pipeline Segment Clusters by Location and Wall Loss', fontsize=12, pad=15)
-ax.legend(loc='upper left', frameon=False, fontsize=9)
-ax.spines['top'].set_visible(False)
-ax.spines['right'].set_visible(False)
-ax.spines['left'].set_position(('outward', 5))
-ax.spines['bottom'].set_position(('outward', 5))
+    cluster_data = df[df["cluster_id"] == cluster_id]
+    ax.scatter(
+        cluster_data["start_chainage_km"],
+        cluster_data["max_wall_loss_pct"],
+        c=colors[i],
+        label=f"C{cluster_id}: {cluster_names[i]}",
+        s=30,
+        alpha=0.7,
+        edgecolors="black",
+        linewidth=0.3,
+    )
+ax.set_xlabel("Chainage (km)", fontsize=11)
+ax.set_ylabel("Max Wall Loss (%)", fontsize=11)
+ax.set_title("Pipeline Segment Clusters by Location and Wall Loss", fontsize=12, pad=15)
+ax.legend(loc="upper left", frameon=False, fontsize=9)
+ax.spines["top"].set_visible(False)
+ax.spines["right"].set_visible(False)
+ax.spines["left"].set_position(("outward", 5))
+ax.spines["bottom"].set_position(("outward", 5))
 plt.tight_layout()
-plt.savefig('pipeline_clusters_spatial.png', dpi=300, bbox_inches='tight')
+plt.savefig("pipeline_clusters_spatial.png", dpi=300, bbox_inches="tight")
 plt.show()
 ```
 
 Insights:
 
-- Cluster 5 (Critical) segments concentrate at km 150--180 (likely a river crossing with poor CP coverage).
-- Cluster 1 (Healthy) dominates km 0--100 (recent coating rehabilitation project).
+- Cluster 5 (Critical) segments concentrate at km 150–180 (likely a river crossing with poor CP coverage).
+- Cluster 1 (Healthy) dominates km 0–100 (recent coating rehabilitation project).
 - Cluster 3 (High Risk) appears sporadically (isolated CP rectifier failures).
 
-### Tracking Cluster Migration Over Time
+# Tracking Cluster Migration Over Time
+
 Segments can move between clusters as conditions change. Track this with a versioned Delta table:
 
-``` 
+```sql
 CREATE OR REPLACE TABLE gold.segment_cluster_history (
   segment_id STRING,
   cluster_id INT,
@@ -245,8 +253,9 @@ CREATE OR REPLACE TABLE gold.segment_cluster_history (
 PARTITIONED BY (clustering_date);
 ```
 
-### Flagging High-Risk Transitions
-```python
+# Flagging High-Risk Transitions
+
+```sql
 -- Find segments that moved from Cluster 1 (Healthy) to Cluster 3/5 (High Risk)
 WITH transitions AS (
   SELECT
@@ -267,8 +276,9 @@ ORDER BY wall_loss_increase DESC;
 
 This identifies segments with accelerating degradation that require immediate investigation.
 
-### Features for Compressor Station Clustering
-``` 
+# Features for Compressor Station Clustering
+
+```ini
 # Rolling 24-hour window features
 features_operational = [
     'mean_suction_pressure_mpa',
@@ -282,25 +292,33 @@ features_operational = [
 ]
 ```
 
-### Identified Operational Clusters
+# Identified Operational Clusters
+
 - Cluster A: Steady-state operation (low variance).
 - Cluster B: Transient operation (high variance, frequent starts/stops).
 - Cluster C: Surge-prone (high kurtosis in flow rate).
-- Cluster D: Low-flow / idle (near-zero flow for \>12 hours).
+- Cluster D: Low-flow / idle (near-zero flow for >12 hours).
 
 Use case: Flag Cluster C days for surge analysis. Correlate with compressor failures.
 
-### Prerequisites
+# Prerequisites
+
 This project assumes you are using a Databricks workspace with Unity Catalog and that you have ILI data ingested into Delta tables.
 
 - CP survey data with (segment_id, cp_potential_mv, survey_date).
 - Soil resistivity data with (segment_id, resistivity_ohm_cm).
-### So what? 
+
+---
+
+# So what?
 
 This approach demosntate that we should look beyond simle averages. Hierarchical clustering reveals natural groupings in pipeline health that simple thresholds miss. We can built features that help reveal degredation and we can visuzlie this with a dendrogram.
 
 From a business point of view, this helps us move to risk-based inspection beause we can assign differentiated inspection intervals based on cluster profiles (5-year for low-risk, annual for high-risk). This data-driven clustering supports risk-based integrity management plans.
-### Complete Implementation 
+
+---
+
+# Complete Implementation
 
 ```python
 # Databricks Notebook: Pipeline Health Clustering
