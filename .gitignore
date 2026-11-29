@@ -17,12 +17,6 @@ venv/
 *.egg-info/
 dist/
 build/
-# uv
-.python-version
-# Generated outputs (keep directory layout)
-outputs/**
-!outputs/figures/
-!outputs/figures/.gitkeep
 # Jupyter
 .ipynb_checkpoints/
 # Node (if used)
@@ -35,7 +29,6 @@ node_modules/
 # pytest / ruff
 .pytest_cache/
 .ruff_cache/
-rust/target/
 # macOS metadata on external volumes
 ._*
 .AppleDouble

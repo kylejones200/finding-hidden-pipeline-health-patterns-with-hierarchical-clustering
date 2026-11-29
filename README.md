@@ -1,97 +1,104 @@
 # Finding Hidden Pipeline Health Patterns with Hierarchical Clustering
 
-Published: 2025-10-28  
-Medium: [Finding Hidden Pipeline Health Patterns with Hierarchical Clustering](https://medium.com/@kyle-t-jones/finding-hidden-pipeline-health-patterns-with-hierarchical-clustering-e9d3d08e2931)
+Companion code for
+[the Medium article](https://medium.com/@kyle-t-jones/finding-hidden-pipeline-health-patterns-with-hierarchical-clustering-e9d3d08e2931)
+(published 2025-10-28). The published text, with its code listings, is in [`article.md`](article.md).
 
-Companion code for the article (`article.md`). Generates dendrograms and cluster maps from synthetic pipeline, compressor, and right-of-way data.
-
-## Business context
-
-A pipeline integrity engineer reviews inline inspection (ILI) data for 500 km of pipeline divided into 2,000 segments. The average wall loss is 12%. Management asks: "Is this acceptable?"
-
-The answer? It depends. What are the average hides? Are 90% of segments pristine with 10% severely corroded? Or is every segment uniformly degraded? Are coastal segments behaving differently from desert segments? Traditional dashboards show summary statistics --- mean wall loss, maximum pit depth, total anomalies --- but these metrics obscure natural groups that share similar degradation signatures.
-
-An operator might flag segments exceeding a single threshold (e.g., wall loss > 20%), but this binary classification misses nuance. A segment with 18% wall loss, poor coating, and high soil resistivity is riskier than a 22% wall loss segment with excellent CP and recent remediation. Thresholds can't capture these multivariate patterns.
+The article groups pipeline segments by their multivariate health signature instead of a single
+wall-loss threshold. It aggregates inline inspection (ILI) anomalies, cathodic protection (CP)
+surveys, and soil resistivity per segment, standardises nine features, builds a Ward dendrogram,
+cuts it into five clusters (Healthy, Moderate, High Risk, Stable, Critical), maps them along the
+pipeline, and flags segments that moved from Healthy to High Risk or Critical in a year.
 
 ## Quick start
 
-Requires [uv](https://docs.astral.sh/uv/).
-
 ```bash
 uv sync
-uv run pipeline-clustering-run all
+uv run pipeline-clustering        # same as: uv run python -m pipeline_clustering
+uv run pytest -q
 ```
 
-Generate one figure set:
+The command logs the feature summary, the cluster profile table, the clusters along the line, and
+the flagged transitions, and writes the two figures to `figures/`. Options: `--seed`,
+`--n-segments`, `--length-km`, `--as-of`, `--n-clusters`, `--figures-dir`, `--no-figures`,
+`--output-log`.
 
-```bash
-uv run pipeline-clustering-run pipeline-health
-uv run pipeline-clustering-run three-projects
-```
+## Results
 
-Figures are written to `outputs/figures/`.
+From `uv run pipeline-clustering` (2,000 segments over 500 km, seed 42):
 
-## Outputs
+| Cluster | Segments | Wall loss %: article | Wall loss %: code | CP mV: article | CP mV: code |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| C1 Healthy | 967 | 5.2 | 5.3 | -1,050 | -1,052 |
+| C2 Moderate | 324 | 18.3 | 18.5 | -980 | -981 |
+| C3 High Risk | 143 | 22.7 | 24.1 | -810 | -795 |
+| C4 Stable | 486 | 14.5 | 15.1 | -1,100 | -1,088 |
+| C5 Critical | 80 | 28.4 | 29.3 | -750 | -753 |
 
-| Command | Figures |
-|---------|---------|
-| `pipeline-health` | `23_pipeline_dendrogram.png`, `23_pipeline_clusters_spatial.png`, `23_pipeline_cluster_profiles.png` |
-| `three-projects` | `25_pipeline_health_dendrogram.png`, `25_compressor_regimes_dendrogram.png`, `25_compressor_cluster_timeline.png`, `25_row_vegetation_dendrogram.png` |
-| `all` | All of the above |
+- Mean wall loss: 12.1% (article: 12%).
+- The clusters agree with the simulated regimes at an adjusted Rand index of 0.892.
+- Healthy segments make up 84% of km 0-100; 60% of Critical segments lie in km 150-180, the
+  stretch the article describes as a likely river crossing.
+- 28 segments moved from Healthy (C1) to High Risk or Critical (C3/C5) between the 2024-10-01 and
+  2025-10-01 clusterings.
 
-## Project layout
+The full log is in [`output.log`](output.log) (`--output-log` writes it elsewhere). Two runs give a
+byte-identical file.
 
-```
-pyproject.toml / uv.lock
-src/pipeline_clustering/   # clustering logic and plot generators
-outputs/figures/           # generated PNGs (gitignored except .gitkeep)
-content/blog/              # companion blog drafts
-content/linkedin/          # LinkedIn post drafts
-legacy/                    # original root-level scripts (reference)
-tests/
-article.md
-├── rust/                   # Rust port (core + PyO3 + CLI bench)
-├── benchmark_rust.py       # Python vs Rust benchmark
-├── src/compute_kernel.py   # Python/numpy reference kernel
-```
+## Article section to code
 
-## Development
+| Article section | Code |
+| --- | --- |
+| Aggregating ILI Anomalies Per Segment | `features.aggregate_ili_features` |
+| Joining CP Survey Data | `features.aggregate_cp_features` |
+| Unified Feature Table | `features.build_segment_features` (soil: `aggregate_soil_features`) |
+| Hierarchical Clustering with SciPy | `clustering.scale_features`, `cluster_segments`, `cut_dendrogram` |
+| Visualizing the Dendrogram | `plotting.plot_dendrogram` |
+| Cluster Profiling: What Do the Groups Mean? | `clustering.profile_clusters`, `match_article_profiles` |
+| Cool. But can I see this on a map? | `plotting.plot_spatial_clusters`, `clustering.tabulate_cluster_locations`, `share_in_range` |
+| Tracking Cluster Migration Over Time | `clustering.build_cluster_history` |
+| Flagging High-Risk Transitions | `clustering.find_high_risk_transitions` |
+| Complete Implementation | `cli.run` (pandas in place of the Spark/Delta reads and writes) |
+| Features for Compressor Station Clustering | listing only; the article gives no data or code to run |
 
-```bash
-uv sync --extra dev
-uv run pytest
-uv run ruff check src tests
-```
+The SQL listings run on Spark in the article; here each is a pandas function with the same columns.
+`CURRENT_DATE()` becomes the `--as-of` date so runs are reproducible and the same code builds the
+previous year's snapshot. `fcluster` numbers clusters by tree order, which carries no meaning, so
+`match_article_profiles` renumbers each cluster to the article profile it is closest to (mean wall
+loss and CP). `tests/test_article_parity.py` runs the article's SciPy listing on the same features
+and checks the package gives the same linkage matrix and the same partition.
 
-## Rust performance port
+Settings live in `pipeline_clustering.config`: `SimulationConfig` (segments, length, dates, regime
+mix by zone, noise levels) and `ClusterConfig` (cluster count, linkage method, transition lookback
+and cluster ids). The article's values are the defaults.
 
-Side-by-side **Python vs Rust** implementation of the numeric hot loop — synthetic pipeline segment feature generation. Reference PyO3 benchmark: **~430×** on a release build (local machine; run `benchmark_rust.py` to reproduce).
+## Data
 
-| Path | Role |
-|------|------|
-| `src/compute_kernel.py` | Python/numpy reference kernel |
-| `rust/core/` | Pure Rust library |
-| `rust/py/` | PyO3 bindings |
-| `rust/bench/` | Standalone CLI benchmark |
-| `benchmark_rust.py` | Python vs Rust timing + correctness check |
+SIMULATED data. The article reads Databricks Delta tables (`bronze.ili_anomalies`,
+`bronze.cp_surveys`, `bronze.segments`, soil resistivity) that were not published.
+`simulate.simulate_bronze_tables` generates tables with the same columns from a seeded generator:
+each segment belongs to one of the article's five regimes (wall loss and CP from the article's
+profile section; soil resistivity values chosen to match its low/moderate/high wording), drawn
+with more Healthy segments in km 0-100 and more Critical segments in km 150-180. Two ILI runs a year
+apart and quarterly CP surveys give the migration section something to compare; 3% of Healthy
+segments fail to High Risk or Critical between the runs. Nothing is downloaded.
 
-```bash
-# Rust-only CLI benchmark
-cd rust && cargo run --release -p finding_hidden_pipeline_health_patterns_with_hierarchical_clustering_bench
+## Figures
 
-# Python vs Rust (PyO3)
-pip install maturin numpy
-maturin develop --release -m rust/py/Cargo.toml
-python benchmark_rust.py
-```
+- `figures/pipeline_dendrogram.png` and `figures/pipeline_clusters_spatial.png`: generated by
+  `pipeline-clustering`.
+- `figures/pipeline_dendrogram-published.png`, `figures/pipeline_clusters_spatial-published.png`,
+  and `figures/pipeline_health_clustering_animation-published.gif`: archive copies of the images
+  published with the article.
 
-Python ML training, solvers, and orchestration stay in Python; Rust targets the numeric hot loops. Stochastic generators validate output shapes; deterministic kernels match at tight floating-point tolerance.
-
+The published figures show 500 segments at 1 km spacing with clusters numbered in tree order and
+six coloured groups in the dendrogram; the generated figures show 2,000 segments with clusters
+numbered by profile, and the dendrogram colours the five clusters in their map colours.
 
 ## Disclaimer
 
-Educational/demo code only. Not financial, safety, or engineering advice. Use at your own risk. Verify results independently before any production or operational use.
+Educational code only. Not engineering or safety advice.
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT, see [LICENSE](LICENSE).
