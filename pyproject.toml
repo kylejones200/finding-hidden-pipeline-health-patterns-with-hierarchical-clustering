@@ -34,7 +34,8 @@ testpaths = ["tests"]
 line-length = 100
 target-version = "py312"
 src = ["src", "tests"]
-extend-exclude = [".pre-commit"]
+# Rust port benchmark and its NumPy reference kept as originally written.
+extend-exclude = [".pre-commit", "benchmark_rust.py", "src/compute_kernel.py"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "UP", "B", "PLR2004", "T201"]
