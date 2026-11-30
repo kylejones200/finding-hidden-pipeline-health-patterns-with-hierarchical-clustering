@@ -1,89 +1,62 @@
+"""Clustering and its checks."""
+
+from __future__ import annotations
+
+from dataclasses import replace
+
 import numpy as np
 import pandas as pd
 import pytest
-from sklearn.metrics import adjusted_rand_score
 
 from pipeline_clustering.clustering import (
-    build_cluster_history,
-    cluster_segments,
-    find_high_risk_transitions,
-    match_article_profiles,
+    check_against_later_reports,
+    cluster_matrix,
+    measure_stability,
     profile_clusters,
     scale_features,
-    share_in_range,
-    tabulate_cluster_locations,
+    simulate_null_silhouettes,
 )
-from pipeline_clustering.config import ARTICLE_PROFILES, CLUSTER_FEATURES
+from pipeline_clustering.config import CLUSTER, OPERATOR, YEAR, ClusterConfig
+
+CONFIG = ClusterConfig(n_clusters=3, resamples=10)
 
 
-def test_scale_features_fills_gaps_with_the_median(small_features):
-    df = small_features.copy()
-    df.loc[0, "cp_std_mv"] = np.nan
-    x = scale_features(df)
-    assert x.shape == (len(df), len(CLUSTER_FEATURES))
-    assert not np.isnan(x).any()
-    assert np.allclose(x.mean(axis=0), 0.0, atol=1e-9)
+def test_ward_separates_two_obvious_groups():
+    x = np.array([[0.0, 0.0], [0.1, 0.0], [0.0, 0.1], [5.0, 5.0], [5.1, 5.0], [5.0, 5.1]])
+    labels = cluster_matrix(x, 2, "ward")[1]
+    assert len(set(labels[:3])) == len(set(labels[3:])) == 1
+    assert labels[0] != labels[3]
 
 
-def test_match_article_profiles_pairs_clusters_with_the_nearest_profile():
-    # fcluster ids 1..5 carry the article's profiles in reverse order.
-    rows = [(p.wall_loss_pct, p.cp_potential_mv) for p in reversed(ARTICLE_PROFILES)]
-    df = pd.DataFrame(rows, columns=["avg_wall_loss_pct", "avg_cp_potential_mv"])
-    mapping = match_article_profiles(df, np.arange(1, 6))
-    assert mapping == {1: 5, 2: 4, 3: 3, 4: 2, 5: 1}
+def test_profiles_count_every_operator(operators):
+    labels = cluster_matrix(scale_features(operators), 3, "ward")[1]
+    profiles = profile_clusters(operators.assign(**{CLUSTER: labels}))
+    assert profiles["operators"].sum() == len(operators)
 
 
-def test_clusters_recover_the_simulated_regimes(article_features):
-    result = cluster_segments(article_features)
-    frame = result.frame
-    assert sorted(result.names) == [1, 2, 3, 4, 5]
-    assert result.names[1] == "Healthy"
-    assert adjusted_rand_score(frame["true_regime"], frame["cluster_id"]) > 0.7
-    # Article numbering: cluster k is the simulation's regime k - 1 for most segments.
-    assert (frame["cluster_id"] == frame["true_regime"] + 1).mean() > 0.9
+def test_earlier_clusters_do_not_use_later_reports(incidents):
+    later = incidents[YEAR] > CONFIG.last_past_year
+    changed = incidents.copy()
+    changed.loc[later, "median_mop_psig"] = 1.0  # a clustering input, not a predicted share
+    first, errors = check_against_later_reports(incidents, CONFIG)
+    second, changed_errors = check_against_later_reports(changed, CONFIG)
+    pd.testing.assert_frame_equal(first, second)
+    assert errors == changed_errors
+    assert all(0 <= e <= 1 for e in errors.values())
 
 
-def test_cluster_profiles_are_close_to_the_article(article_features):
-    profiles = profile_clusters(cluster_segments(article_features).frame)
-    for cluster_id, ref in enumerate(ARTICLE_PROFILES, start=1):
-        # Tolerances: 2 percentage points of wall loss, 25 mV of CP.
-        assert abs(profiles.loc[cluster_id, "avg_wall_loss_pct"] - ref.wall_loss_pct) < 2.0
-        assert abs(profiles.loc[cluster_id, "avg_cp_potential_mv"] - ref.cp_potential_mv) < 25.0
+def test_stability_is_one_when_reports_never_vary(operators, incidents):
+    first_rows = incidents.groupby(OPERATOR, as_index=False).first()
+    repeated = pd.concat([first_rows] * 3, ignore_index=True)
+    ids = pd.Index(first_rows[OPERATOR])
+    x = scale_features(first_rows)
+    labels = pd.Series(cluster_matrix(x, 3, "ward")[1], index=ids)
+    assert measure_stability(repeated, labels, CONFIG) == pytest.approx(1.0)
 
 
-def test_profile_clusters_counts_every_segment(small_features):
-    profiles = profile_clusters(cluster_segments(small_features).frame)
-    assert profiles["segment_count"].sum() == len(small_features)
-    assert profiles.loc[5, "avg_wall_loss_pct"] > profiles.loc[1, "avg_wall_loss_pct"]
-
-
-def test_share_in_range_and_location_table():
-    df = pd.DataFrame({"start_chainage_km": [0.0, 10.0, 60.0, 70.0], "cluster_id": [1, 1, 1, 2]})
-    assert share_in_range(df, 1, 0.0, 50.0) == pytest.approx((2 / 3, 1.0))
-    table = tabulate_cluster_locations(df, 50.0)
-    assert table.loc[50, 1] == 1
-    assert table.loc[50, 2] == 1
-
-
-def test_find_high_risk_transitions_matches_the_article_query():
-    old, new = pd.Timestamp("2024-10-01"), pd.Timestamp("2025-10-01")
-    before = pd.DataFrame(
-        {
-            "segment_id": ["A", "B", "C", "D"],
-            "cluster_id": [1, 1, 2, 1],
-            "avg_wall_loss_pct": [5.0, 6.0, 18.0, 5.0],
-            "avg_cp_potential_mv": -1000.0,
-        }
-    )
-    after = before.assign(cluster_id=[3, 5, 5, 1], avg_wall_loss_pct=[20.0, 30.0, 25.0, 6.0])
-    history = build_cluster_history({old: before, new: after})
-    assert list(history.columns) == [
-        "segment_id",
-        "cluster_id",
-        "clustering_date",
-        "avg_wall_loss_pct",
-        "avg_cp_potential_mv",
-    ]
-    flagged = find_high_risk_transitions(history, new)
-    assert list(flagged["segment_id"]) == ["B", "A"]  # C started in cluster 2, D stayed healthy
-    assert list(flagged["wall_loss_increase"]) == [24.0, 15.0]
+def test_null_silhouettes_are_seeded(operators):
+    x = scale_features(operators)
+    first = simulate_null_silhouettes(x, CONFIG)
+    np.testing.assert_array_equal(first, simulate_null_silhouettes(x, CONFIG))
+    other = simulate_null_silhouettes(x, replace(CONFIG, seed=1))
+    assert not np.array_equal(first, other)

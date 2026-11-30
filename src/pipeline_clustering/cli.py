@@ -1,4 +1,4 @@
-"""Command line entry point: features, clustering, profiles, map, and migration."""
+"""Command line entry point."""
 
 from __future__ import annotations
 
@@ -9,247 +9,206 @@ from dataclasses import replace
 from pathlib import Path
 
 import pandas as pd
-from sklearn.metrics import adjusted_rand_score
 
 from pipeline_clustering.clustering import (
-    build_cluster_history,
-    cluster_segments,
-    find_high_risk_transitions,
+    check_against_later_reports,
+    cluster_matrix,
+    describe_cluster,
+    measure_silhouettes,
+    measure_stability,
     profile_clusters,
-    share_in_range,
-    tabulate_cluster_locations,
+    scale_features,
+    simulate_null_silhouettes,
 )
 from pipeline_clustering.config import (
-    ARTICLE_PROFILES,
-    AVG_CP,
-    AVG_WALL_LOSS,
-    CRITICAL,
+    CLUSTER,
     DENDROGRAM_FILE,
+    FEATURES,
     FIGURES_DIR,
-    HEALTHY,
+    INCIDENTS,
+    LONGITUDE,
+    MAP_FILE,
+    NAME,
+    OPERATOR,
     OUTPUT_LOG,
-    REPO_ROOT,
-    SPATIAL_FILE,
-    TRUE_REGIME,
+    PERCENT,
+    PHMSA_SHA256,
+    YEAR,
     ClusterConfig,
-    SimulationConfig,
+    resolve_export,
 )
-from pipeline_clustering.features import build_segment_features
-from pipeline_clustering.plotting import plot_dendrogram, plot_spatial_clusters
-from pipeline_clustering.simulate import simulate_bronze_tables
+from pipeline_clustering.phmsa import (
+    add_incident_flags,
+    build_operator_features,
+    hash_file,
+    load_incidents,
+    measure_fill_by_cause,
+)
+from pipeline_clustering.plotting import plot_dendrogram, plot_incident_map
 
-LOG_FORMAT = "%(message)s"  # bare report lines, no timestamps, so output.log is reproducible
-ARTICLE_MEAN_WALL_LOSS_PCT = 12.0  # "The average wall loss is 12%" (article introduction)
-PROFILE_DECIMALS = 2  # the article prints cluster_profiles.round(2)
-MIN_CLUSTERS = 2
-
+LOG_FORMAT = "%(message)s"
+NAMES_SHOWN = 3  # largest operators listed per cluster
 logger = logging.getLogger(__name__)
 
 
 def build_parser() -> argparse.ArgumentParser:
-    """Build the CLI argument parser; defaults come from the config dataclasses.
+    """Build the CLI parser; defaults come from :class:`ClusterConfig`.
 
     Returns:
         Configured parser.
     """
-    sim = SimulationConfig()
-    clu = ClusterConfig()
-    parser = argparse.ArgumentParser(
-        prog="pipeline-clustering",
-        description="Hierarchical clustering of pipeline segment health (simulated ILI/CP/soil).",
-    )
-    parser.add_argument("--seed", type=int, default=sim.seed, help="random seed")
-    parser.add_argument("--n-segments", type=int, default=sim.n_segments, help="segments")
-    parser.add_argument(
-        "--length-km", type=float, default=sim.pipeline_length_km, help="pipeline length (km)"
-    )
-    parser.add_argument("--as-of", default=sim.as_of_date, help="clustering date (ISO)")
-    parser.add_argument("--n-clusters", type=int, default=clu.n_clusters, help="flat clusters")
-    parser.add_argument("--figures-dir", type=Path, default=FIGURES_DIR, help="figure folder")
-    parser.add_argument("--no-figures", action="store_true", help="skip writing figures")
-    parser.add_argument(
-        "--output-log",
-        type=Path,
-        default=OUTPUT_LOG,
-        help=f"file that receives a copy of every reported line (default: {OUTPUT_LOG.name})",
-    )
+    config = ClusterConfig()
+    parser = argparse.ArgumentParser(prog="pipeline-clustering")
+    parser.add_argument("--phmsa", type=Path, default=None, help="path of the PHMSA export")
+    parser.add_argument("--n-clusters", type=int, default=config.n_clusters)
+    parser.add_argument("--min-incidents", type=int, default=config.min_incidents)
+    parser.add_argument("--seed", type=int, default=config.seed)
+    parser.add_argument("--figures-dir", type=Path, default=FIGURES_DIR)
+    parser.add_argument("--no-figures", action="store_true")
+    parser.add_argument("--output-log", type=Path, default=OUTPUT_LOG)
     return parser
 
 
 def configure_logging(output_log: Path) -> logging.FileHandler:
-    """Send report lines to stdout and to ``output_log`` (rewritten each run).
+    """Send report lines to stdout and to ``output_log``.
 
     Args:
         output_log: File that receives a copy of every reported line.
 
     Returns:
-        The file handler, for the caller to remove and close when the run ends.
+        The file handler, for the caller to close.
     """
     output_log.parent.mkdir(parents=True, exist_ok=True)
-    file_handler = logging.FileHandler(output_log, mode="w", encoding="utf-8")
-    file_handler.setFormatter(logging.Formatter(LOG_FORMAT))
-    logging.basicConfig(
-        level=logging.INFO,
-        format=LOG_FORMAT,
-        handlers=[logging.StreamHandler(sys.stdout), file_handler],
-    )
+    handler = logging.FileHandler(output_log, mode="w", encoding="utf-8")
+    handler.setFormatter(logging.Formatter(LOG_FORMAT))
+    logging.basicConfig(level=logging.INFO, format=LOG_FORMAT, stream=sys.stdout)
     root = logging.getLogger()
-    if file_handler not in root.handlers:  # basicConfig is a no-op once root has handlers
-        root.addHandler(file_handler)
-    return file_handler
+    root.setLevel(logging.INFO)
+    root.addHandler(handler)
+    return handler
 
 
-def display_path(path: Path) -> Path:
-    """Show a path relative to the repository root when it lies inside it.
-
-    Args:
-        path: Path to report.
-
-    Returns:
-        ``path`` relative to ``REPO_ROOT``, or unchanged when outside it.
-    """
-    resolved = path.resolve()
-    return resolved.relative_to(REPO_ROOT) if resolved.is_relative_to(REPO_ROOT) else path
-
-
-def log_frame(frame: pd.DataFrame) -> None:
-    """Log a table one line at a time.
+def log_table(table: pd.DataFrame, decimals: int = 2) -> None:
+    """Log a table line by line.
 
     Args:
-        frame: Table to log.
+        table: Table to print.
+        decimals: Decimals shown.
     """
-    for line in frame.to_string().splitlines():
-        logger.info("%s", line)
+    for line in table.round(decimals).to_string().splitlines():
+        logger.info("  %s", line.rstrip())
 
 
-def log_profile_comparison(profiles: pd.DataFrame, names: dict[int, str]) -> None:
-    """Log each cluster's wall loss and CP next to the article's values.
+def report_input(path: Path, incidents: pd.DataFrame, operators: pd.DataFrame, least: int) -> None:
+    """Log what was read and the fill rate of every input column.
 
     Args:
-        profiles: Output of :func:`profile_clusters`.
-        names: Cluster name per id.
+        path: PHMSA export.
+        incidents: Incident rows.
+        operators: Operator table.
+        least: Reports an operator needs.
     """
-    logger.info("cluster          segments  wall loss % (article)  CP mV (article)")
-    for cluster_id, row in profiles.iterrows():
-        known = cluster_id <= len(ARTICLE_PROFILES)
-        ref = ARTICLE_PROFILES[cluster_id - 1] if known else None
-        logger.info(
-            "C%d %-12s %8d  %6.1f (%s)  %8.0f (%s)",
-            cluster_id,
-            names[cluster_id],
-            row["segment_count"],
-            row[AVG_WALL_LOSS],
-            f"{ref.wall_loss_pct:.1f}" if ref else "-",
-            row[AVG_CP],
-            f"{ref.cp_potential_mv:,.0f}" if ref else "-",
-        )
+    digest = hash_file(path)
+    logger.info("PHMSA gas transmission and gathering incident reports")
+    logger.info(
+        "Export SHA-256 %s (%s)",
+        digest,
+        "the recorded export" if digest == PHMSA_SHA256 else "differs from the recorded export",
+    )
+    logger.info(
+        "%d incidents %d-%d by %d operators; %d operators with at least %d reports hold %d of them",
+        len(incidents),
+        incidents[YEAR].min(),
+        incidents[YEAR].max(),
+        incidents[OPERATOR].nunique(),
+        len(operators),
+        least,
+        operators[INCIDENTS].sum(),
+    )
+    clustered = incidents[incidents[OPERATOR].isin(operators[OPERATOR])]
+    logger.info(
+        "%d of them have no negative longitude and are left off the map",
+        int((~(clustered[LONGITUDE] < 0)).sum()),
+    )
+    logger.info("Share of usable values of every input column, by cause:")
+    log_table(measure_fill_by_cause(incidents))
 
 
-def run(args: argparse.Namespace) -> int:
-    """Simulate the tables, build features, cluster, and report.
+def report_clusters(operators: pd.DataFrame) -> None:
+    """Log the cluster profiles and the largest members.
 
     Args:
-        args: Output of :func:`build_parser`'s ``parse_args``.
-
-    Returns:
-        Process exit code.
+        operators: Operator table with ``cluster_id``.
     """
-    if args.n_clusters < MIN_CLUSTERS:
-        logger.error("--n-clusters must be at least %d", MIN_CLUSTERS)
-        return 2
-    sim = replace(
-        SimulationConfig(),
-        seed=args.seed,
-        n_segments=args.n_segments,
-        pipeline_length_km=args.length_km,
-        as_of_date=args.as_of,
-    )
-    clu = replace(ClusterConfig(), n_clusters=args.n_clusters)
-    as_of = pd.Timestamp(sim.as_of_date)
-    previous = as_of - pd.Timedelta(days=clu.transition_lookback_days)
+    profiles = profile_clusters(operators)
+    logger.info("Cluster profiles (means of operator values):")
+    log_table(profiles.T)
+    overall = operators[list(FEATURES)].mean()
+    for cluster, profile in profiles.iterrows():
+        members = operators[operators[CLUSTER] == cluster].nlargest(NAMES_SHOWN, INCIDENTS)
+        logger.info("Cluster %d: %s", cluster, describe_cluster(profile, overall))
+        for row in members.itertuples():
+            logger.info(
+                "    %s: %d reports, corrosion %.0f%%",
+                getattr(row, NAME),
+                getattr(row, INCIDENTS),
+                PERCENT * row.share_corrosion,
+            )
 
-    logger.info(
-        "SIMULATED data: seeded stand-in for the article's ILI, CP, soil, and segment "
-        "tables (seed %d)",
-        sim.seed,
-    )
-    tables = simulate_bronze_tables(sim)
-    features = build_segment_features(tables, as_of, clu.transition_lookback_days)
-    logger.info(
-        "segments: %d over %.0f km, clustered as of %s; ILI anomalies in latest run: %d",
-        len(features),
-        sim.pipeline_length_km,
-        as_of.date(),
-        int(features["anomaly_count"].sum()),
-    )
-    logger.info(
-        "mean wall loss: %.1f%% (article: %.0f%%)",
-        features[AVG_WALL_LOSS].mean(),
-        ARTICLE_MEAN_WALL_LOSS_PCT,
-    )
 
-    result = cluster_segments(features, clu)
-    clustered = result.frame
-    profiles = profile_clusters(clustered)
-    logger.info("")
-    logger.info("Cluster Profiles:")
-    log_frame(profiles.round(PROFILE_DECIMALS))
-    logger.info("")
-    log_profile_comparison(profiles, result.names)
-    logger.info(
-        "adjusted Rand index vs simulated regimes: %.3f",
-        adjusted_rand_score(clustered[TRUE_REGIME], clustered["cluster_id"]),
-    )
+def report_checks(
+    x, incidents: pd.DataFrame, operators: pd.DataFrame, config: ClusterConfig
+) -> None:
+    """Log silhouettes, the shuffled-feature null, stability and the time check.
 
-    logger.info("")
-    logger.info("segments per cluster and %.0f km of chainage:", clu.location_bin_km)
-    log_frame(tabulate_cluster_locations(clustered, clu.location_bin_km))
-    zone_healthy, zone_critical = sim.zones
-    _, healthy_share = share_in_range(
-        clustered, HEALTHY + 1, zone_healthy.start_km, zone_healthy.end_km
-    )
-    critical_share, _ = share_in_range(
-        clustered, CRITICAL + 1, zone_critical.start_km, zone_critical.end_km
-    )
+    Args:
+        x: Standardised features.
+        incidents: Incident rows with flags.
+        operators: Operator table with ``cluster_id``.
+        config: Settings.
+    """
+    silhouettes = measure_silhouettes(x, config)
     logger.info(
-        "Healthy share of km %.0f-%.0f: %.0f%%; Critical segments inside km %.0f-%.0f: %.0f%%",
-        zone_healthy.start_km,
-        zone_healthy.end_km,
-        100 * healthy_share,
-        zone_critical.start_km,
-        zone_critical.end_km,
-        100 * critical_share,
+        "Silhouette by number of clusters: %s",
+        ", ".join(f"{k}: {value:.3f}" for k, value in silhouettes.items()),
     )
-
-    previous_features = build_segment_features(tables, previous, clu.transition_lookback_days)
-    previous_clustered = cluster_segments(previous_features, clu).frame
-    history = build_cluster_history({previous: previous_clustered, as_of: clustered})
-    flagged = find_high_risk_transitions(history, as_of, clu)
-    logger.info("")
+    null = simulate_null_silhouettes(x, config)
+    value = silhouettes[config.n_clusters]
     logger.info(
-        "high-risk transitions %s -> %s (cluster %s to %s): %d segments",
-        previous.date(),
-        as_of.date(),
-        "/".join(map(str, clu.transition_from)),
-        "/".join(map(str, clu.transition_to)),
-        len(flagged),
+        "%d clusters: silhouette %.3f; with every feature shuffled, median %.3f "
+        "(5-95%% %.3f-%.3f): the observed value %s the shuffled range",
+        config.n_clusters,
+        value,
+        null[1],
+        null[0],
+        null[2],
+        "is above" if value > null[2] else "is not above",
     )
-    log_frame(flagged.head(clu.top_transitions).round(PROFILE_DECIMALS))
-
-    if not args.no_figures:
-        dendro = plot_dendrogram(
-            result.linkage_matrix,
-            clustered["cluster_id"].to_numpy(),
-            args.figures_dir / DENDROGRAM_FILE,
-        )
-        spatial = plot_spatial_clusters(clustered, result.names, args.figures_dir / SPATIAL_FILE)
-        logger.info("")
-        logger.info("figures: %s, %s", display_path(dendro), display_path(spatial))
-    return 0
+    low, middle, high = measure_stability(incidents, operators.set_index(OPERATOR)[CLUSTER], config)
+    logger.info(
+        "Stability: resampling each operator's reports %d times and reclustering gives an adjusted "
+        "Rand index of %.2f (5-95%% %.2f-%.2f)",
+        config.resamples,
+        middle,
+        low,
+        high,
+    )
+    compared, errors = check_against_later_reports(incidents, config)
+    logger.info(
+        "Time check: clusters from reports up to %d, cause mix of %d operators in %d-%d",
+        config.last_past_year,
+        len(compared),
+        config.last_past_year + 1,
+        config.last_year,
+    )
+    for name, error in errors.items():
+        logger.info("  predicted by %-20s total variation distance %.3f", name, error)
+    best = min(errors, key=errors.get)
+    logger.info("  smallest error: %s", best)
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Run the analysis and write ``output.log``.
+    """Run the analysis.
 
     Args:
         argv: Arguments (defaults to ``sys.argv[1:]``).
@@ -258,12 +217,30 @@ def main(argv: list[str] | None = None) -> int:
         Process exit code.
     """
     args = build_parser().parse_args(argv)
-    file_handler = configure_logging(args.output_log)
+    config = replace(
+        ClusterConfig(),
+        n_clusters=args.n_clusters,
+        min_incidents=args.min_incidents,
+        seed=args.seed,
+    )
+    handler = configure_logging(args.output_log)
     try:
-        return run(args)
+        path = resolve_export(args.phmsa)
+        incidents = add_incident_flags(load_incidents(path, config))
+        operators = build_operator_features(incidents, config.min_incidents)
+        report_input(path, incidents, operators, config.min_incidents)
+        x = scale_features(operators)
+        tree, labels = cluster_matrix(x, config.n_clusters, config.linkage_method)
+        operators = operators.assign(**{CLUSTER: labels})
+        report_clusters(operators)
+        report_checks(x, incidents, operators, config)
+        if not args.no_figures:
+            plot_dendrogram(tree, config.n_clusters, args.figures_dir / DENDROGRAM_FILE)
+            plot_incident_map(incidents, operators, args.figures_dir / MAP_FILE)
+        return 0
     finally:
-        logging.getLogger().removeHandler(file_handler)
-        file_handler.close()
+        logging.getLogger().removeHandler(handler)
+        handler.close()
 
 
 if __name__ == "__main__":

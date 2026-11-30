@@ -1,103 +1,74 @@
 # Finding Hidden Pipeline Health Patterns with Hierarchical Clustering
 
-Companion code for
-[the Medium article](https://medium.com/@kyle-t-jones/finding-hidden-pipeline-health-patterns-with-hierarchical-clustering-e9d3d08e2931)
-(published 2025-10-28). The published text, with its code listings, is in [`article.md`](article.md).
+Companion code for the Medium article
+[Finding Hidden Pipeline Health Patterns with Hierarchical Clustering](https://medium.com/@kyle-t-jones/finding-hidden-pipeline-health-patterns-with-hierarchical-clustering-e9d3d08e2931).
+The post as published is in [`article.md`](article.md).
 
-The article groups pipeline segments by their multivariate health signature instead of a single
-wall-loss threshold. It aggregates inline inspection (ILI) anomalies, cathodic protection (CP)
-surveys, and soil resistivity per segment, standardises nine features, builds a Ward dendrogram,
-cuts it into five clusters (Healthy, Moderate, High Risk, Stable, Critical), maps them along the
-pipeline, and flags segments that moved from Healthy to High Risk or Critical in a year.
+## What the code computes
+
+Ward clustering of gas transmission and gathering operators by the incidents they reported to PHMSA
+from 2010 to 2025, and three checks on whether the clusters mean anything:
+
+- **Features** per operator with at least 20 reports: the share of each of PHMSA's eight cause
+  categories, median maximum operating pressure, and the shares of reports that were in a high
+  consequence area, offshore, or at a compressor, regulator or metering station.
+- **No gaps that depend on the cause.** Every input column is filled for every cause; the log prints
+  the table. Coating, cathodic protection, pipe size and installation year are filled for some causes
+  more than others, so they are not read.
+- **Checks**: silhouette against shuffled features, stability under resampling of each operator's
+  reports, and whether clusters built on 2010-2017 predict the cause mix of 2018-2025.
+
+The table describes operators' reported incidents. It holds no inspection, cathodic protection or
+soil measurements and says nothing about the condition of pipe that did not fail. Shares do not
+account for how many miles an operator runs.
 
 ## Quick start
 
+Requires [uv](https://docs.astral.sh/uv/).
+
 ```bash
 uv sync
-uv run pipeline-clustering        # same as: uv run python -m pipeline_clustering
-uv run pytest -q
+# download the PHMSA export into data/ (see data/README.md)
+uv run python -m pipeline_clustering   # output.log and figures/
+uv run pytest -q                       # offline, no download needed
 ```
 
-The command logs the feature summary, the cluster profile table, the clusters along the line, and
-the flagged transitions, and writes the two figures to `figures/`. Options: `--seed`,
-`--n-segments`, `--length-km`, `--as-of`, `--n-clusters`, `--figures-dir`, `--no-figures`,
-`--output-log`.
+`--phmsa FILE` or `MEDIUM_DATA_DIR=FOLDER` reads the export from elsewhere.
 
 ## Results
 
-From `uv run pipeline-clustering` (2,000 segments over 500 km, seed 42):
+1,983 incidents by 257 operators; 28 operators with at least 20 reports hold 1,335 of them. From
+[`output.log`](output.log):
 
-| Cluster | Segments | Wall loss %: article | Wall loss %: code | CP mV: article | CP mV: code |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| C1 Healthy | 967 | 5.2 | 5.3 | -1,050 | -1,052 |
-| C2 Moderate | 324 | 18.3 | 18.5 | -980 | -981 |
-| C3 High Risk | 143 | 22.7 | 24.1 | -810 | -795 |
-| C4 Stable | 486 | 14.5 | 15.1 | -1,100 | -1,088 |
-| C5 Critical | 80 | 28.4 | 29.3 | -750 | -753 |
-
-- Mean wall loss: 12.1% (article: 12%).
-- The clusters agree with the simulated regimes at an adjusted Rand index of 0.892.
-- Healthy segments make up 84% of km 0-100; 60% of Critical segments lie in km 150-180, the
-  stretch the article describes as a likely river crossing.
-- 28 segments moved from Healthy (C1) to High Risk or Critical (C3/C5) between the 2024-10-01 and
-  2025-10-01 clusterings.
-
-The full log is in [`output.log`](output.log) (`--output-log` writes it elsewhere). Two runs give a
-byte-identical file.
-
-## Article section to code
-
-| Article section | Code |
+| Check | Result |
 | --- | --- |
-| Aggregating ILI Anomalies Per Segment | `features.aggregate_ili_features` |
-| Joining CP Survey Data | `features.aggregate_cp_features` |
-| Unified Feature Table | `features.build_segment_features` (soil: `aggregate_soil_features`) |
-| Hierarchical Clustering with SciPy | `clustering.scale_features`, `cluster_segments`, `cut_dendrogram` |
-| Visualizing the Dendrogram | `plotting.plot_dendrogram` |
-| Cluster Profiling: What Do the Groups Mean? | `clustering.profile_clusters`, `match_article_profiles` |
-| Cool. But can I see this on a map? | `plotting.plot_spatial_clusters`, `clustering.tabulate_cluster_locations`, `share_in_range` |
-| Tracking Cluster Migration Over Time | `clustering.build_cluster_history` |
-| Flagging High-Risk Transitions | `clustering.find_high_risk_transitions` |
-| Complete Implementation | `cli.run` (pandas in place of the Spark/Delta reads and writes) |
-| Features for Compressor Station Clustering | listing only; the article gives no data or code to run |
+| Silhouette, 5 clusters | 0.185; shuffled features median 0.127 (5-95% 0.092-0.172) |
+| Silhouette by cluster count | best at 3 (0.403), then 2 (0.383) |
+| Adjusted Rand index under resampling, 5 clusters | median 0.29 (5-95% 0.15-0.61) |
+| Error predicting 2018-2025 cause mix, 19 operators | all-operator mean 0.333, cluster mean 0.353, operator's own past 0.371 |
 
-The SQL listings run on Spark in the article; here each is a pandas function with the same columns.
-`CURRENT_DATE()` becomes the `--as-of` date so runs are reproducible and the same code builds the
-previous year's snapshot. `fcluster` numbers clusters by tree order, which carries no meaning, so
-`match_article_profiles` renumbers each cluster to the article profile it is closest to (mean wall
-loss and CP). `tests/test_article_parity.py` runs the article's SciPy listing on the same features
-and checks the package gives the same linkage matrix and the same partition.
+Two groups stand apart: three operators with 73-88% corrosion reports, and two with mostly
+excavation damage. The other three clusters are weakly separated and change when reports are
+resampled. Clusters from 2010-2017 reports predict later cause mixes worse than the mean of all
+operators.
 
-Settings live in `pipeline_clustering.config`: `SimulationConfig` (segments, length, dates, regime
-mix by zone, noise levels) and `ClusterConfig` (cluster count, linkage method, transition lookback
-and cluster ids). The article's values are the defaults.
+![Operator dendrogram](figures/operator_dendrogram.png)
+
+![Incident locations by operator cluster](figures/operator_incident_map.png)
 
 ## Data
 
-SIMULATED data. The article reads Databricks Delta tables (`bronze.ili_anomalies`,
-`bronze.cp_surveys`, `bronze.segments`, soil resistivity) that were not published.
-`simulate.simulate_bronze_tables` generates tables with the same columns from a seeded generator:
-each segment belongs to one of the article's five regimes (wall loss and CP from the article's
-profile section; soil resistivity values chosen to match its low/moderate/high wording), drawn
-with more Healthy segments in km 0-100 and more Critical segments in km 150-180. Two ILI runs a year
-apart and quarterly CP surveys give the migration section something to compare; 3% of Healthy
-segments fail to High Risk or Critical between the runs. Nothing is downloaded.
+PHMSA Gas Transmission and Gathering Incident Data, January 2010 to present (public). The file has
+staff contacts, so it is git-ignored and only the listed columns are read. `tests/fixtures/` holds
+those columns for 14 operators.
 
-## Figures
+## Layout
 
-- `figures/pipeline_dendrogram.png` and `figures/pipeline_clusters_spatial.png`: generated by
-  `pipeline-clustering`.
-- `figures/pipeline_dendrogram-published.png`, `figures/pipeline_clusters_spatial-published.png`,
-  and `figures/pipeline_health_clustering_animation-published.gif`: archive copies of the images
-  published with the article.
-
-The published figures show 500 segments at 1 km spacing with clusters numbered in tree order and
-six coloured groups in the dendrogram; the generated figures show 2,000 segments with clusters
-numbered by profile, and the dendrogram colours the five clusters in their map colours.
-
-## Disclaimer
-
-Educational code only. Not engineering or safety advice.
+```
+src/pipeline_clustering/   config, phmsa, clustering, plotting, cli
+tests/                     offline tests on a real fixture
+data/README.md             how to get the export
+```
 
 ## License
 

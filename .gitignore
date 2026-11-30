@@ -29,6 +29,9 @@ node_modules/
 # pytest / ruff
 .pytest_cache/
 .ruff_cache/
+# PHMSA bulk download (see data/README.md)
+data/*.txt
+data/*.zip
 # macOS metadata on external volumes
 ._*
 .AppleDouble

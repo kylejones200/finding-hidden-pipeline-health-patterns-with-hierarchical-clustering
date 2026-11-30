@@ -1,3 +1,3 @@
-"""Hierarchical clustering of pipeline segment health (companion code for the article)."""
+"""Hierarchical clustering of pipeline operators by their reported incidents."""
 
-__version__ = "0.2.0"
+__version__ = "0.4.0"
