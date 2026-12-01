@@ -1,22 +1,28 @@
-import logging
+"""End-to-end run on the small real export."""
+
+from __future__ import annotations
+
+import pytest
 
 from pipeline_clustering import cli
+from pipeline_clustering.config import DENDROGRAM_FILE, MAP_FILE, resolve_export
 
 
-def test_cli_writes_the_report_and_figures(tmp_path, caplog):
-    caplog.set_level(logging.INFO)
-    log = tmp_path / "out" / "output.log"
-    args = ["--n-segments", "300", "--figures-dir", str(tmp_path), "--output-log", str(log)]
-    assert cli.main(args) == 0
-    text = log.read_text(encoding="utf-8")
-    assert text.splitlines()[0].startswith("SIMULATED data")
-    assert "Cluster Profiles:" in text
-    assert "high-risk transitions" in text
-    assert (tmp_path / "pipeline_dendrogram.png").stat().st_size > 0
-    assert (tmp_path / "pipeline_clusters_spatial.png").stat().st_size > 0
-    assert text == "".join(f"{record.getMessage()}\n" for record in caplog.records)
+def run(export, folder):
+    args = ["--phmsa", str(export), "--n-clusters", "3", "--figures-dir", str(folder)]
+    assert cli.main([*args, "--output-log", str(folder / "output.log")]) == 0
+    return [(folder / n).read_bytes() for n in ("output.log", DENDROGRAM_FILE, MAP_FILE)]
 
 
-def test_cli_rejects_fewer_than_two_clusters(tmp_path):
-    args = ["--n-clusters", "1", "--no-figures", "--output-log", str(tmp_path / "o.log")]
-    assert cli.main(args) == 2
+def test_cli_reports_and_reruns_identically(export, tmp_path):
+    first = run(export, tmp_path)
+    assert run(export, tmp_path) == first
+    text = first[0].decode()
+    for line in ("Silhouette", "Stability", "Time check", "smallest error"):
+        assert line in text
+    assert str(export.parent) not in text
+
+
+def test_missing_export_names_the_source(tmp_path):
+    with pytest.raises(FileNotFoundError, match="phmsa.dot.gov"):
+        resolve_export(tmp_path / "missing.txt")

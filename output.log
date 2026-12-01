@@ -1,45 +1,58 @@
-SIMULATED data: seeded stand-in for the article's ILI, CP, soil, and segment tables (seed 42)
-segments: 2000 over 500 km, clustered as of 2025-10-01; ILI anomalies in latest run: 6841
-mean wall loss: 12.1% (article: 12%)
-
-Cluster Profiles:
-            avg_wall_loss_pct  max_wall_loss_pct  anomaly_count  critical_anomaly_count  avg_cp_potential_mv  cp_std_mv  avg_soil_resistivity_ohm_cm  years_since_last_ili  operating_pressure_mpa  segment_count
-cluster_id                                                                                                                                                                                                       
-1                        5.31               6.66           2.06                    0.00             -1051.53      14.26                      2087.51                  3.00                    7.50            967
-2                       18.46              21.61           4.77                    0.00              -981.29      24.03                      3835.73                  2.79                    7.54            324
-3                       24.12              27.77           5.39                    0.33              -794.63      44.42                      8016.31                  2.90                    7.49            143
-4                       15.10              18.03           3.95                    0.00             -1088.44      14.43                      1802.22                  3.08                    7.46            486
-5                       29.30              33.53           7.64                    3.28              -752.69      56.29                      9437.17                  3.10                    7.50             80
-
-cluster          segments  wall loss % (article)  CP mV (article)
-C1 Healthy           967     5.3 (5.2)     -1052 (-1,050)
-C2 Moderate          324    18.5 (18.3)      -981 (-980)
-C3 High Risk         143    24.1 (22.7)      -795 (-810)
-C4 Stable            486    15.1 (14.5)     -1088 (-1,100)
-C5 Critical           80    29.3 (28.4)      -753 (-750)
-adjusted Rand index vs simulated regimes: 0.892
-
-segments per cluster and 50 km of chainage:
-cluster_id    1   2   3   4   5
-km_from                        
-0           169   4   7  17   3
-50          166   7   4  22   1
-100          85  46  13  50   6
-150          52  26  46  27  49
-200          84  39  12  61   4
-250          83  32  20  59   6
-300          87  43  12  57   1
-350          78  47   8  63   4
-400          88  34  10  65   3
-450          75  46  11  65   3
-Healthy share of km 0-100: 84%; Critical segments inside km 150-180: 60%
-
-high-risk transitions 2024-10-01 -> 2025-10-01 (cluster 1 to 3/5): 28 segments
-  segment_id  prev_cluster  curr_cluster  wall_loss_increase
-0   SEG-0538             1             5               29.48
-1   SEG-0037             1             5               26.01
-2   SEG-1462             1             5               25.41
-3   SEG-0556             1             5               24.83
-4   SEG-1605             1             5               24.37
-
-figures: figures/pipeline_dendrogram.png, figures/pipeline_clusters_spatial.png
+PHMSA gas transmission and gathering incident reports
+Export SHA-256 3dccc17a9c750afc7031e5333437eff325426c35d2d2fe90d3ba9b7f5fc2dc05 (the recorded export)
+1983 incidents 2010-2025 by 257 operators; 28 operators with at least 20 reports hold 1335 of them
+2 of them have no negative longitude and are left off the map
+Share of usable values of every input column, by cause:
+                                    MOP_PSIG  COULD_BE_HCA  ON_OFF_SHORE  SYSTEM_PART_INVOLVED
+  CAUSE
+  CORROSION FAILURE                      1.0           1.0           1.0                   1.0
+  EQUIPMENT FAILURE                      1.0           1.0           1.0                   1.0
+  EXCAVATION DAMAGE                      1.0           1.0           1.0                   1.0
+  INCORRECT OPERATION                    1.0           1.0           1.0                   1.0
+  MATERIAL FAILURE OF PIPE OR WELD       1.0           1.0           1.0                   1.0
+  NATURAL FORCE DAMAGE                   1.0           1.0           1.0                   1.0
+  OTHER INCIDENT CAUSE                   1.0           1.0           1.0                   1.0
+  OTHER OUTSIDE FORCE DAMAGE             1.0           1.0           1.0                   1.0
+Cluster profiles (means of operator values):
+  cluster_id                       1       2        3        4       5
+  operators                     3.00    2.00     5.00     5.00   13.00
+  reports                      77.00   84.00   278.00   195.00  701.00
+  share_corrosion               0.79    0.07     0.25     0.15    0.12
+  share_equipment               0.06    0.11     0.35     0.38    0.42
+  share_excavation              0.02    0.44     0.04     0.15    0.07
+  share_material_or_weld        0.04    0.08     0.15     0.08    0.14
+  share_natural_force           0.00    0.01     0.04     0.07    0.11
+  share_incorrect_operation     0.01    0.13     0.12     0.06    0.05
+  share_other_outside_force     0.06    0.14     0.04     0.02    0.06
+  share_other_cause             0.02    0.03     0.01     0.07    0.03
+  median_mop_psig            1176.00  599.50  1012.40  1021.00  854.19
+  share_hca                     0.00    0.28     0.13     0.05    0.03
+  share_offshore                0.64    0.00     0.20     0.03    0.02
+  share_station                 0.03    0.10     0.40     0.41    0.48
+Cluster 1: corrosion 79% (all operators 22%)
+    SEA ROBIN PIPELINE CO: 32 reports, corrosion 88%
+    KINETICA ENERGY EXPRESS LLC: 23 reports, corrosion 78%
+    DCP MIDSTREAM, LP: 22 reports, corrosion 73%
+Cluster 2: excavation 44% (all operators 10%)
+    PACIFIC GAS & ELECTRIC CO: 60 reports, corrosion 5%
+    PIEDMONT NATURAL GAS CO INC: 24 reports, corrosion 8%
+Cluster 3: incorrect operation 12% (all operators 7%)
+    TRANSCONTINENTAL GAS PIPE LINE COMPANY: 82 reports, corrosion 30%
+    TEXAS EASTERN TRANSMISSION, LP: 72 reports, corrosion 38%
+    ANR PIPELINE CO: 64 reports, corrosion 31%
+Cluster 4: excavation 15% (all operators 10%)
+    ENTERPRISE PRODUCTS OPERATING LLC: 54 reports, corrosion 13%
+    ENERGY TRANSFER COMPANY: 53 reports, corrosion 32%
+    SOUTHERN NATURAL GAS CO: 43 reports, corrosion 9%
+Cluster 5: equipment 42% (all operators 34%)
+    TENNESSEE GAS PIPELINE COMPANY: 130 reports, corrosion 16%
+    COLUMBIA GAS TRANSMISSION, LLC: 92 reports, corrosion 22%
+    NORTHERN NATURAL GAS CO: 83 reports, corrosion 13%
+Silhouette by number of clusters: 2: 0.383, 3: 0.403, 4: 0.249, 5: 0.185, 6: 0.183, 7: 0.188, 8: 0.187
+5 clusters: silhouette 0.185; with every feature shuffled, median 0.127 (5-95% 0.092-0.172): the observed value is above the shuffled range
+Stability: resampling each operator's reports 200 times and reclustering gives an adjusted Rand index of 0.29 (5-95% 0.15-0.61)
+Time check: clusters from reports up to 2017, cause mix of 19 operators in 2018-2025
+  predicted by cluster mean         total variation distance 0.353
+  predicted by operator's own past  total variation distance 0.371
+  predicted by all-operator mean    total variation distance 0.333
+  smallest error: all-operator mean
